@@ -154,12 +154,15 @@ export const MapSection: React.FC = () => {
 
               const nameStr = String(iot.name || '').toLowerCase();
               const idStr = String(iot.id);
-              let type = 'weather';
-              if (nameStr.includes('虫') || insectIds.map(String).includes(idStr)) {
+              let type: 'weather' | 'insect' | 'camera' | null = null;
+              if (nameStr.includes('气象') || nameStr.includes('weather') || weatherIds.map(String).includes(idStr)) {
+                type = 'weather';
+              } else if (nameStr.includes('虫') || insectIds.map(String).includes(idStr)) {
                 type = 'insect';
-              } else if (nameStr.includes('球机') || nameStr.includes('摄像') || nameStr.includes('监控') || cameraIds.map(String).includes(idStr)) {
+              } else if (nameStr.includes('球机') || nameStr.includes('摄像') || nameStr.includes('监控') || nameStr.includes('视频') || cameraIds.map(String).includes(idStr)) {
                 type = 'camera';
               }
+              if (!type) return null; // 跳过地块占位等非传感器设备
 
               return {
                 id: idStr,
@@ -169,8 +172,8 @@ export const MapSection: React.FC = () => {
                 status: iot.is_used === 1 ? 'online' : 'offline',
                 farmlandId: deviceFarmlandId || undefined,
               };
-            });
-            setDevices(parsedDevices);
+            }).filter(Boolean);
+            setDevices(parsedDevices as any[]);
             console.log('[MapSection] 设备列表:', parsedDevices.length, '个，中心点:', computedCenterLng, computedCenterLat);
           }
         }

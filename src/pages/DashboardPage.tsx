@@ -138,27 +138,64 @@ const MapPanel = ({
 };
 
 /* ---------- 气象面板（气象站实时 + 7日预报 + 灾害提示） ---------- */
-const WeatherPanel = ({ firstLandId, wgsCenter, kpi }: {
+const WeatherPanel = ({ firstLandId, wgsCenter, kpi, stationName }: {
   firstLandId?: string;
   wgsCenter?: [number, number];
   kpi?: SnapshotKpi;
+  stationName?: string;
 }) => {
   const [station, setStation] = useState<Record<string, unknown> | null>(null);
   const [fc, setFc] = useState<{ d: string; tmax: number; tmin: number; rain: number }[] | null>(null);
   const siteKey = new URLSearchParams(window.location.search).get('site') || 'base-current';
 
   useEffect(() => {
-    if (firstLandId) {
-      fetch('/api/collect/iot/getEnvRecordNow', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Site-Name': siteKey },
-        body: JSON.stringify({ farmlandId: firstLandId }),
-      })
-        .then((r) => r.json())
-        .then((d) => { if (d.code === 200 && d.data) setStation(d.data); })
-        .catch(() => {});
-    }
-  }, [firstLandId, siteKey]);
+    const loadRealtime = async () => {
+      if (firstLandId) {
+        try {
+          const r = await fetch('/api/collect/iot/getEnvRecordNow', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Site-Name': siteKey },
+            body: JSON.stringify({ farmlandId: firstLandId }),
+          });
+          const d = await r.json();
+          if (d.code === 200 && d.data) { setStation(d.data); return; }
+        } catch {}
+      }
+      // 实时为空: 回退到 dataList 最近一条日聚合
+      if (stationName) {
+        try {
+          const devRes = await fetch('/api/collect/iot/deviceList?deviceType=monitor', { headers: { 'X-Site-Name': siteKey } });
+          const devD = await devRes.json();
+          const devs: any[] = devD?.code === 200 ? (devD.data || []) : [];
+          const hit = devs.find((x: any) => String(x.name || '') === stationName);
+          if (hit?.deviceId != null) {
+            const now = new Date();
+            const start = new Date(now.getTime() - 365 * 86400000);
+            const fmt = (dd: Date) =>
+              `${dd.getFullYear()}-${String(dd.getMonth() + 1).padStart(2, '0')}-${String(dd.getDate()).padStart(2, '0')} 00:00:00`;
+            const dataRes = await fetch(
+              `/api/collect/iot/dataList?deviceType=monitor&deviceId=${hit.deviceId}&pageNum=1&pageSize=1&orderByColumn=reportTime&isAsc=desc&startTime=${encodeURIComponent(fmt(start))}&endTime=${encodeURIComponent(fmt(now))}`,
+              { headers: { 'X-Site-Name': siteKey } }
+            );
+            const dataD = await dataRes.json();
+            const rows: any[] = dataD?.code === 200 ? (dataD.data?.rows || []) : [];
+            if (rows.length > 0) {
+              const row = rows[0];
+              setStation({
+                空气温度: row.air_temperature_max ?? row.air_temperature_min,
+                空气湿度: row.air_humidity_max ?? row.air_humidity_min,
+                风速: row.wind_speed_max ?? row.wind_speed_min,
+                风向: '',
+                report_time: row.report_time,
+                _daily: true,
+              });
+            }
+          }
+        } catch {}
+      }
+    };
+    loadRealtime();
+  }, [firstLandId, stationName, siteKey]);
 
   useEffect(() => {
     if (!wgsCenter) return;
@@ -800,8 +837,15 @@ export const DashboardPage = () => {
               return null;
             };
             const offsets: [number, number][] = [[0, 0], [0.0006, 0], [0, -0.0006], [-0.0006, 0], [0, 0.0006]];
-            const markers: DeviceMarker[] = iotRes.data.map((iot: Record<string, unknown>) => {
+            const markers: DeviceMarker[] = [];
+            iotRes.data.forEach((iot: Record<string, unknown>) => {
               const name = String(iot.name || '');
+              const n = name.toLowerCase();
+              let type: DeviceMarker['type'] | null = null;
+              if (n.includes('气象') || n.includes('weather')) type = 'weather';
+              else if (n.includes('虫')) type = 'insect';
+              else if (n.includes('摄像') || n.includes('监控') || n.includes('球机') || n.includes('视频')) type = 'camera';
+              if (!type) return; // 跳过地块占位等非传感器设备
               const fid = matchLand(name);
               let position: [number, number] = [0, 0];
               const centroid = fid ? centroids.get(fid) : undefined;
@@ -813,18 +857,14 @@ export const DashboardPage = () => {
               } else if (center) {
                 position = [center[0], center[1]];
               }
-              const n = name.toLowerCase();
-              let type: DeviceMarker['type'] = 'weather';
-              if (n.includes('虫')) type = 'insect';
-              else if (n.includes('摄像') || n.includes('监控') || n.includes('球机')) type = 'camera';
-              return {
+              markers.push({
                 id: String(iot.id),
                 type,
-                name: name || `设备 ${iot.id}`,
+                name,
                 position,
                 status: iot.is_used === 1 ? 'online' : 'offline',
                 farmlandId: fid || undefined,
-              };
+              });
             });
             setDevices(markers);
           }
@@ -954,7 +994,12 @@ export const DashboardPage = () => {
   const wthSection = (
     <section className="area-wth">
       <Mod title="气象环境" className="mod-wth">
-        <WeatherPanel firstLandId={polygons[0]?.id} wgsCenter={wgsCenter} kpi={kpi} />
+        <WeatherPanel
+          firstLandId={polygons[0]?.id}
+          wgsCenter={wgsCenter}
+          kpi={kpi}
+          stationName={devices.find((d) => d.type === 'weather')?.name}
+        />
       </Mod>
     </section>
   );

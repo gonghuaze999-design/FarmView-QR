@@ -199,6 +199,25 @@ export const getEnvLatest = async (farmlandId: string, dimension: string, count 
   return res.data;
 };
 
+// 正确接口：设备清单（按类型，返回全局设备含短ID）
+export const getIotDeviceList = async (deviceType: string) => {
+  const res = await api.get(`/api/collect/iot/deviceList?deviceType=${deviceType}`);
+  return res.data;
+};
+
+// 正确接口：设备历史数据（每日 min/max 聚合，带 report_time）
+export const getIotDataList = async (
+  deviceId: string | number,
+  startTime: string,
+  endTime: string,
+  pageSize = 300
+) => {
+  const res = await api.get(
+    `/api/collect/iot/dataList?deviceType=monitor&deviceId=${deviceId}&pageNum=1&pageSize=${pageSize}&orderByColumn=reportTime&isAsc=desc&startTime=${encodeURIComponent(startTime)}&endTime=${encodeURIComponent(endTime)}`
+  );
+  return res.data;
+};
+
 export const getSoilReport = async (baseId: number) => {
   const res = await api.post('/api/center/base/querySoilReport', { baseId, startTime: '2020-01-01', endTime: '2026-12-31' });
   return res.data;

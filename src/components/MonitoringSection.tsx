@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Thermometer, Droplets, Wind, CloudRain, Sun, Zap, BarChart3, Bug, Sprout, AlertTriangle, RefreshCw, X } from 'lucide-react';
 import { useSiteContext } from '../contexts/SiteContext';
-import { getFarmlandList, getIotLocations, getEnvLatest, getSoilReport, getInsectData, getInsectImages } from '../services/api';
+import { getFarmlandList, getIotLocations, getEnvLatest, getIotDeviceList, getIotDataList, getSoilReport, getInsectData, getInsectImages } from '../services/api';
 
 /* ================================================================
    气象指标区 — 扩大查询范围至180天，设备离线也能抓到末次记录
@@ -18,51 +18,90 @@ const WEATHER_DIMS = [
   { dim: 'soil_ec',              label: '土壤EC值', unit: 'μS/cm', Icon: Zap,        color: '#7c3aed', bg: '#f5f3ff' },
 ];
 
-const WeatherPanel: React.FC<{ farmlandId: string | null; refreshKey: number }> = ({ farmlandId, refreshKey }) => {
+const WeatherPanel: React.FC<{ farmlandId: string | null; deviceName: string | null; refreshKey: number }> = ({ farmlandId, deviceName, refreshKey }) => {
   const [values, setValues] = useState<Record<string, string>>({});
   const [timeHint, setTimeHint] = useState('');
   const [loading, setLoading] = useState(true);
   const [panelKey, setPanelKey] = useState(0);
 
   const fetchWeather = useCallback(async () => {
-    if (!farmlandId) { setLoading(false); return; }
+    if (!farmlandId && !deviceName) { setLoading(false); return; }
     setLoading(true);
 
-    const dims1 = WEATHER_DIMS.slice(0, 6).map(d => d.dim).join(',');
-    const dims2 = WEATHER_DIMS.slice(6).map(d => d.dim).join(',');
-    const [res1, res2] = await Promise.allSettled([
-      getEnvLatest(farmlandId, dims1, 10),
-      getEnvLatest(farmlandId, dims2, 10),
-    ]);
-
-    const latest: Record<string, string> = {};
-    let latestTime = '';
-    const extract = (res: any) => {
-      if (res.code === 200 && res.data) {
-        for (const [dim, arr] of Object.entries(res.data)) {
-          if (!Array.isArray(arr) || arr.length === 0) continue;
-          let last: any = null;
-          for (let i = arr.length - 1; i >= Math.max(0, arr.length - 300); i--) {
-            const v = (arr[i] as any)[dim];
-            if (v != null && v !== 0) { last = arr[i]; break; }
-          }
-          if (!last) last = arr[arr.length - 1];
-          const val = last[dim];
-          if (val != null) latest[dim] = typeof val === 'number' ? val.toFixed(1) : String(val);
-          if (last.reportTime && (!latestTime || String(last.reportTime) > latestTime)) {
-            latestTime = String(last.reportTime);
+    // 优先走正确接口: deviceList(按名匹配deviceId) → dataList(每日min/max)
+    let got = false;
+    if (deviceName) {
+      try {
+        const devRes = await getIotDeviceList('monitor');
+        const devs: any[] = devRes?.code === 200 ? (devRes.data || []) : [];
+        const hit = devs.find((d: any) => String(d.name || '') === deviceName);
+        if (hit?.deviceId != null) {
+          const now = new Date();
+          const start = new Date(now.getTime() - 365 * 86400000);
+          const fmt = (d: Date) =>
+            `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} 00:00:00`;
+          const dataRes = await getIotDataList(hit.deviceId, fmt(start), fmt(now));
+          const rows: any[] = dataRes?.code === 200 ? (dataRes.data?.rows || []) : [];
+          if (rows.length > 0) {
+            const row = rows[0];
+            const latest: Record<string, string> = {};
+            for (const d of WEATHER_DIMS) {
+              const mn = row[`${d.dim}_min`];
+              const mx = row[`${d.dim}_max`];
+              if (mn == null && mx == null) continue;
+              if ((mn === 0 || mn == null) && (mx === 0 || mx == null)) continue;
+              latest[d.dim] =
+                mn != null && mx != null && mn !== mx
+                  ? `${Number(mn).toFixed(1)}~${Number(mx).toFixed(1)}`
+                  : mn != null && mn !== 0
+                  ? Number(mn).toFixed(1)
+                  : Number(mx).toFixed(1);
+            }
+            setValues(latest);
+            setTimeHint(`记录时间 ${row.report_time || ''}`);
+            setLoading(false);
+            got = true;
           }
         }
-      }
-    };
-    extract(res1.status === 'fulfilled' ? res1.value : {});
-    extract(res2.status === 'fulfilled' ? res2.value : {});
+      } catch {}
+    }
 
-    const displayTime = latestTime ? `记录时间 ${latestTime}` : '';
-    setTimeHint(displayTime);
-    setValues(latest);
-    setLoading(false);
-  }, [farmlandId, panelKey]);
+    // 回退: 旧接口(getEnvInformationNew)
+    if (!got) {
+      const dims1 = WEATHER_DIMS.slice(0, 6).map(d => d.dim).join(',');
+      const dims2 = WEATHER_DIMS.slice(6).map(d => d.dim).join(',');
+      const [res1, res2] = await Promise.allSettled([
+        farmlandId ? getEnvLatest(farmlandId, dims1, 10) : Promise.resolve({}),
+        farmlandId ? getEnvLatest(farmlandId, dims2, 10) : Promise.resolve({}),
+      ]);
+
+      const latest: Record<string, string> = {};
+      let latestTime = '';
+      const extract = (res: any) => {
+        if (res.code === 200 && res.data) {
+          for (const [dim, arr] of Object.entries(res.data)) {
+            if (!Array.isArray(arr) || arr.length === 0) continue;
+            let last: any = null;
+            for (let i = arr.length - 1; i >= Math.max(0, arr.length - 300); i--) {
+              const v = (arr[i] as any)[dim];
+              if (v != null && v !== 0) { last = arr[i]; break; }
+            }
+            if (!last) last = arr[arr.length - 1];
+            const val = last[dim];
+            if (val != null) latest[dim] = typeof val === 'number' ? val.toFixed(1) : String(val);
+            if (last.reportTime && (!latestTime || String(last.reportTime) > latestTime)) {
+              latestTime = String(last.reportTime);
+            }
+          }
+        }
+      };
+      extract(res1.status === 'fulfilled' ? res1.value : {});
+      extract(res2.status === 'fulfilled' ? res2.value : {});
+      setTimeHint(latestTime ? `记录时间 ${latestTime}` : '');
+      setValues(latest);
+      setLoading(false);
+    }
+  }, [farmlandId, deviceName, panelKey]);
 
   useEffect(() => { fetchWeather(); }, [fetchWeather, refreshKey]);
 
@@ -351,6 +390,7 @@ const InsectPanel: React.FC<{ farmlandId: string | null; refreshKey: number }> =
 export const MonitoringSection: React.FC = () => {
   const { binding } = useSiteContext();
   const [weatherFid, setWeatherFid] = useState<string | null>(null);
+  const [weatherDeviceName, setWeatherDeviceName] = useState<string | null>(null);
   const [insectFid, setInsectFid] = useState<string | null>(null);
   const [hasSoilSensor, setHasSoilSensor] = useState(false);
   const [devicesLoading, setDevicesLoading] = useState(true);
@@ -371,7 +411,7 @@ export const MonitoringSection: React.FC = () => {
       // 设备名提取乡镇关键词 → 匹配地块
       const matchFarmland = (devName: string): string | null => {
         const n = String(devName || '');
-        for (const kw of ['新元', '关坪', '罗田', '大进', '紫水', '大德', '和谦']) {
+        for (const kw of ['新元', '关坪', '罗田', '大进', '紫水', '大德', '和谦', '混都冷', '幸福嘎查', '三合村委', '展厅']) {
           if (n.includes(kw)) {
             const matched = lands.find((l: any) =>
               String(l.farmlandName || '').includes(kw) && String(l.farmlandName || '').includes('1号')
@@ -386,6 +426,7 @@ export const MonitoringSection: React.FC = () => {
       };
 
       let wfid: string | null = null;
+      let wfname: string | null = null;
       let ifid: string | null = null;
       let hasSoil = false;
 
@@ -393,6 +434,7 @@ export const MonitoringSection: React.FC = () => {
         const name = String(d.name || '').toLowerCase();
         if (!wfid && (name.includes('气象') || name.includes('weather'))) {
           wfid = matchFarmland(d.name);
+          wfname = String(d.name || '');
         }
         if (!ifid && name.includes('虫')) {
           ifid = matchFarmland(d.name);
@@ -403,6 +445,7 @@ export const MonitoringSection: React.FC = () => {
       }
 
       setWeatherFid(wfid);
+      setWeatherDeviceName(wfname);
       setInsectFid(ifid);
       setHasSoilSensor(hasSoil);
       setDevicesLoading(false);
@@ -453,7 +496,7 @@ export const MonitoringSection: React.FC = () => {
       ) : (
         <>
           {weatherFid ? (
-            <WeatherPanel farmlandId={weatherFid} refreshKey={refreshKey} />
+            <WeatherPanel farmlandId={weatherFid} deviceName={weatherDeviceName} refreshKey={refreshKey} />
           ) : (
             <div className="bg-white rounded-2xl border border-zinc-100 p-6 text-center text-zinc-400 text-sm">
               该基地未布设气象监测设备
